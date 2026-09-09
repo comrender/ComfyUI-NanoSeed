@@ -70,13 +70,14 @@ You must have a **Fal.ai API Key** to use this node.
 * **num_inference_steps**: Number of inference steps for supported models.
 * **seed**: Seed for reproducibility.
 * **aspect_ratio**: Set target aspect ratio (e.g., 16:9, 1:1).
+* **resolution**: Sets the maximum output edge for GPT Image models while preserving the first input image's aspect ratio: `0.5K` = 512px, `1K` = 1024px, `2K` = 2048px, and `4K` = 3840px.
 * **quality**: GPT quality. GPT Image 2 supports `auto` through `high`; GPT Image 2.5 also supports `xhigh` and `max`.
 * **enable_web_search**: Enables web search context for supported models.
 * **thinking_level**: `off`, `minimal`, or `high` for supported models.
 * **concurrent_runs**: Number of independent fal.ai queue jobs to submit in parallel from this node. This is separate from workflow-level concurrency, which automatically overlaps independent NanoSeed nodes. Each run requests its own `num_images`; outputs are returned in run order. Models with an explicit seed increment it for each additional run.
 * **queue_timeout**: Maximum wait per queue job in seconds. Timed-out jobs receive a best-effort cancellation request.
 * **gpt_background**: `auto`, `transparent`, or `opaque` for GPT Image models.
-* **gpt_image_size**: GPT output-size preset, including 1080p, 1440p, and 3840x2160. Non-zero `width` and `height` override this preset.
+* **gpt_image_size**: Optional GPT aspect-ratio override. `auto` follows the first input image; presets or non-zero `width` and `height` override the aspect ratio, while `resolution` still caps the longest edge.
 * **gpt_output_format**: `png`, `jpeg`, or `webp` for GPT Image models.
 * **gpt_output_compression**: Optional GPT Image 2.5 JPEG/WebP compression from 0-100. Leave at `-1` to use the API default.
 
@@ -88,7 +89,9 @@ Different models have different requirements implemented in the node:
     * Supports all 10 NanoSeed reference-image sockets and up to **10 output images**.
     * Supports `auto`, `low`, `medium`, `high`, `xhigh`, and `max` quality. Higher levels increase cost and latency.
     * Supports automatic, transparent, or opaque backgrounds and PNG, JPEG, or WebP output.
-    * Includes 1080p, 1440p, and **3840x2160** presets. Custom non-zero `width` and `height` take priority.
+    * `resolution` automatically calculates dimensions from the first input image: 1K, 2K, or 4K sets a 1024px, 2048px, or 3840px maximum edge.
+    * Calculated dimensions are multiples of 16, and input aspect ratios beyond the API limit are clamped to 3:1.
+    * `gpt_image_size` or non-zero `width` and `height` can override the aspect ratio, but not the selected resolution cap.
     * Supports the shared GPT `mask` socket.
 
 2.  **Flux 2 Edit (`flux_2_edit`)**:

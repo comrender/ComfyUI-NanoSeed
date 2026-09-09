@@ -1,4 +1,5 @@
 import asyncio
+import math
 import os
 import re
 import time
@@ -21,6 +22,15 @@ GPT_IMAGE_25_EDIT_URLS = {
     "gpt_image_2_5_sunburst_edit": "https://fal.run/openai/gpt-image-2.5/sunburst/edit",
 }
 
+GPT_IMAGE_EDIT_MODELS = {"gpt_image_2_edit", *GPT_IMAGE_25_EDIT_URLS}
+
+GPT_RESOLUTION_MAX_EDGE = {
+    "0.5K": 512,
+    "1K": 1024,
+    "2K": 2048,
+    "4K": 3840,
+}
+
 GPT_IMAGE_SIZE_OPTIONS = [
     "auto",
     "square_hd",
@@ -35,6 +45,12 @@ GPT_IMAGE_SIZE_OPTIONS = [
 ]
 
 GPT_IMAGE_SIZE_DIMENSIONS = {
+    "square_hd": {"width": 1024, "height": 1024},
+    "square": {"width": 512, "height": 512},
+    "portrait_4_3": {"width": 768, "height": 1024},
+    "portrait_16_9": {"width": 576, "height": 1024},
+    "landscape_4_3": {"width": 1024, "height": 768},
+    "landscape_16_9": {"width": 1024, "height": 576},
     "1920x1080": {"width": 1920, "height": 1080},
     "2560x1440": {"width": 2560, "height": 1440},
     "3840x2160": {"width": 3840, "height": 2160},
@@ -176,10 +192,54 @@ def _prepare_image_data_uris(images, resize_to=None):
     return data_uris
 
 
-def _resolve_gpt_image_size(width, height, image_size):
+def _gpt_source_dimensions(image_tensor, width, height, image_size):
     if width > 0 and height > 0:
-        return {"width": width, "height": height}
-    return GPT_IMAGE_SIZE_DIMENSIONS.get(image_size, image_size)
+        return width, height
+
+    preset = GPT_IMAGE_SIZE_DIMENSIONS.get(image_size)
+    if preset is not None:
+        return preset["width"], preset["height"]
+
+    shape = image_tensor.shape
+    if len(shape) == 4:
+        return int(shape[2]), int(shape[1])
+    if len(shape) == 3:
+        return int(shape[1]), int(shape[0])
+    raise ValueError("GPT image input must use ComfyUI IMAGE tensor dimensions.")
+
+
+def _resolve_gpt_image_size(image_tensor, resolution, width, height, image_size):
+    max_edge = GPT_RESOLUTION_MAX_EDGE.get(resolution)
+    if max_edge is None:
+        raise ValueError(f"Unsupported GPT resolution: {resolution!r}")
+
+    source_width, source_height = _gpt_source_dimensions(
+        image_tensor,
+        width,
+        height,
+        image_size,
+    )
+    if source_width <= 0 or source_height <= 0:
+        raise ValueError("GPT image dimensions must be greater than zero.")
+
+    if source_width >= source_height:
+        aspect_ratio = min(source_width / source_height, 3.0)
+        output_width = max_edge
+        output_height = _round_to_multiple(output_width / aspect_ratio, 16)
+        output_height = max(
+            output_height,
+            math.ceil((output_width / 3.0) / 16) * 16,
+        )
+    else:
+        aspect_ratio = min(source_height / source_width, 3.0)
+        output_height = max_edge
+        output_width = _round_to_multiple(output_height / aspect_ratio, 16)
+        output_width = max(
+            output_width,
+            math.ceil((output_height / 3.0) / 16) * 16,
+        )
+
+    return {"width": output_width, "height": output_height}
 
 
 def _safe_error_detail(detail):
@@ -467,11 +527,27 @@ class NanoSeedEdit:
         images = [img for img in image_inputs if img is not None]
         if not images:
             raise ValueError("At least one image input must be connected.")
-        
+
+        resolved_gpt_image_size = None
+        if model in GPT_IMAGE_EDIT_MODELS:
+            resolved_gpt_image_size = _resolve_gpt_image_size(
+                images[0],
+                resolution,
+                width,
+                height,
+                gpt_image_size,
+            )
+
         custom_size = (width > 0 and height > 0)
         resize_to = None
         if custom_size and model not in ["nano_banana", "nano_banana_pro", "nano_banana_2"]:
-            resize_to = (width, height)
+            if resolved_gpt_image_size is not None:
+                resize_to = (
+                    resolved_gpt_image_size["width"],
+                    resolved_gpt_image_size["height"],
+                )
+            else:
+                resize_to = (width, height)
         img_data_uris = await asyncio.to_thread(
             _prepare_image_data_uris,
             images,
@@ -530,7 +606,7 @@ class NanoSeedEdit:
                 "image_urls": img_data_uris,
                 "quality": quality,
                 "background": gpt_background,
-                "image_size": _resolve_gpt_image_size(width, height, gpt_image_size),
+                "image_size": resolved_gpt_image_size,
                 "num_images": min(num_images, 4),
                 "output_format": gpt_output_format,
                 "sync_mode": False,
@@ -546,7 +622,7 @@ class NanoSeedEdit:
                 "image_urls": img_data_uris,
                 "quality": quality,
                 "background": gpt_background,
-                "image_size": _resolve_gpt_image_size(width, height, gpt_image_size),
+                "image_size": resolved_gpt_image_size,
                 "num_images": num_images,
                 "output_format": gpt_output_format,
                 "sync_mode": False,
