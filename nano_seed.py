@@ -16,6 +16,30 @@ FAL_HTTP_TIMEOUT_SECONDS = 60
 FAL_QUEUE_POLL_INTERVAL_SECONDS = 1.0
 FAL_MAX_CONCURRENT_RUNS = 8
 
+GPT_IMAGE_25_EDIT_URLS = {
+    "gpt_image_2_5_flare_edit": "https://fal.run/openai/gpt-image-2.5/flare/edit",
+    "gpt_image_2_5_sunburst_edit": "https://fal.run/openai/gpt-image-2.5/sunburst/edit",
+}
+
+GPT_IMAGE_SIZE_OPTIONS = [
+    "auto",
+    "square_hd",
+    "square",
+    "portrait_4_3",
+    "portrait_16_9",
+    "landscape_4_3",
+    "landscape_16_9",
+    "1920x1080",
+    "2560x1440",
+    "3840x2160",
+]
+
+GPT_IMAGE_SIZE_DIMENSIONS = {
+    "1920x1080": {"width": 1920, "height": 1080},
+    "2560x1440": {"width": 2560, "height": 1440},
+    "3840x2160": {"width": 3840, "height": 2160},
+}
+
 SEEDREAM_5_AUTO_IMAGE_SIZE_BY_RESOLUTION = {
     "seedream_5": {
         "0.5K": "auto_1K",
@@ -150,6 +174,12 @@ def _prepare_image_data_uris(images, resize_to=None):
             pil_image = pil_image.resize(resize_to, Image.LANCZOS)
         data_uris.append(pil2data_uri(pil_image))
     return data_uris
+
+
+def _resolve_gpt_image_size(width, height, image_size):
+    if width > 0 and height > 0:
+        return {"width": width, "height": height}
+    return GPT_IMAGE_SIZE_DIMENSIONS.get(image_size, image_size)
 
 
 def _safe_error_detail(detail):
@@ -370,7 +400,7 @@ class NanoSeedEdit:
         return {
             "required": {
                 "prompt": ("STRING", {"default": "Edit the image according to this prompt.", "multiline": True}),
-                "model": (["nano_banana", "nano_banana_pro", "nano_banana_2", "gpt_image_2_edit", "grok_imagine_edit", "seedream_4.5", "seedream_5", "seedream_5_lite", "qwen_edit_plus", "flux_2_edit", "flux_2_pro", "flux_2_flex", "flux_2_klein_9b_edit"],),
+                "model": (["nano_banana", "nano_banana_pro", "nano_banana_2", "gpt_image_2_edit", "gpt_image_2_5_flare_edit", "gpt_image_2_5_sunburst_edit", "grok_imagine_edit", "seedream_4.5", "seedream_5", "seedream_5_lite", "qwen_edit_plus", "flux_2_edit", "flux_2_pro", "flux_2_flex", "flux_2_klein_9b_edit"],),
                 "fal_key": ("STRING", {"default": "", "multiline": False}),
             },
             "optional": {
@@ -387,16 +417,20 @@ class NanoSeedEdit:
                 "mask": ("IMAGE",),
                 "width": ("INT", {"default": 0, "min": 0, "max": 4096, "display": "number"}),
                 "height": ("INT", {"default": 0, "min": 0, "max": 4096, "display": "number"}),
-                "num_images": ("INT", {"default": 1, "min": 1, "max": 6}),
+                "num_images": ("INT", {"default": 1, "min": 1, "max": 10}),
                 "num_inference_steps": ("INT", {"default": 28, "min": 1, "max": 100}),
                 "seed": ("INT", {"default": 0, "min": 0, "max": 2**32 - 1}),
                 "aspect_ratio": (["auto", "21:9", "16:9", "3:2", "4:3", "5:4", "1:1", "4:5", "3:4", "2:3", "9:16", "4:1", "1:4", "8:1", "1:8"], {"default": "auto"}),
                 "resolution": (["0.5K", "1K", "2K", "4K"], {"default": "1K"}),
-                "quality": (["low", "medium", "high"], {"default": "high"}),
+                "quality": (["auto", "low", "medium", "high", "xhigh", "max"], {"default": "high"}),
                 "enable_web_search": ("BOOLEAN", {"default": False}),
                 "thinking_level": (["off", "minimal", "high"], {"default": "off"}),
                 "concurrent_runs": ("INT", {"default": 1, "min": 1, "max": 8, "step": 1}),
                 "queue_timeout": ("INT", {"default": 900, "min": 60, "max": 3600, "step": 30}),
+                "gpt_background": (["auto", "transparent", "opaque"], {"default": "auto"}),
+                "gpt_image_size": (GPT_IMAGE_SIZE_OPTIONS, {"default": "auto"}),
+                "gpt_output_format": (["png", "jpeg", "webp"], {"default": "png"}),
+                "gpt_output_compression": ("INT", {"default": -1, "min": -1, "max": 100, "step": 1}),
             }
         }
 
@@ -410,7 +444,8 @@ class NanoSeedEdit:
                    image6=None, image7=None, image8=None, image9=None, image10=None, mask=None,
                    width=0, height=0, num_images=1, num_inference_steps=28, seed=0, aspect_ratio="auto", resolution="1K",
                    quality="high", enable_web_search=False, thinking_level="off", acceleration="none",
-                   concurrent_runs=1, queue_timeout=900):  # Hardcoded to none, kept for compatibility
+                   concurrent_runs=1, queue_timeout=900, gpt_background="auto", gpt_image_size="auto",
+                   gpt_output_format="png", gpt_output_compression=-1):  # Hardcoded to none, kept for compatibility
         env_fal_key = (os.environ.get("FAL_KEY") or "").strip()
         ui_fal_key = (fal_key or "").strip()
         if ui_fal_key == "your_fal_key_here":
@@ -444,7 +479,7 @@ class NanoSeedEdit:
         )
         
         # Enforce limits (Updated: Removed Flux 2 single image limit)
-        if model in ["seedream_4.5", "seedream_5", "seedream_5_pro", "seedream_5_lite"] and len(img_data_uris) + num_images > 15:
+        if model in ["seedream_4.5", "seedream_5", "seedream_5_pro", "seedream_5_lite"] and len(img_data_uris) + min(num_images, 6) > 15:
             raise ValueError("Seedream: Total inputs + outputs must <=15.")
         
         # Model-specific payloads
@@ -487,17 +522,37 @@ class NanoSeedEdit:
             if thinking_level != "off":
                 payload["thinking_level"] = thinking_level
         elif model == "gpt_image_2_edit":
+            if quality in {"xhigh", "max"}:
+                raise ValueError("GPT Image 2 quality supports auto, low, medium, or high.")
             url = "https://fal.run/openai/gpt-image-2/edit"
             payload = {
                 "prompt": prompt,
                 "image_urls": img_data_uris,
                 "quality": quality,
-                "num_images": num_images,
-                "output_format": "png",
+                "background": gpt_background,
+                "image_size": _resolve_gpt_image_size(width, height, gpt_image_size),
+                "num_images": min(num_images, 4),
+                "output_format": gpt_output_format,
                 "sync_mode": False,
             }
-            if custom_size:
-                payload["image_size"] = {"width": width, "height": height}
+            if mask is not None:
+                mask_data_uri = await asyncio.to_thread(tensor2data_uri, mask)
+                if mask_data_uri is not None:
+                    payload["mask_url"] = mask_data_uri
+        elif model in GPT_IMAGE_25_EDIT_URLS:
+            url = GPT_IMAGE_25_EDIT_URLS[model]
+            payload = {
+                "prompt": prompt,
+                "image_urls": img_data_uris,
+                "quality": quality,
+                "background": gpt_background,
+                "image_size": _resolve_gpt_image_size(width, height, gpt_image_size),
+                "num_images": num_images,
+                "output_format": gpt_output_format,
+                "sync_mode": False,
+            }
+            if gpt_output_format in {"jpeg", "webp"} and gpt_output_compression >= 0:
+                payload["output_compression"] = gpt_output_compression
             if mask is not None:
                 mask_data_uri = await asyncio.to_thread(tensor2data_uri, mask)
                 if mask_data_uri is not None:

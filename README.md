@@ -21,6 +21,8 @@ A Custom Node that integrates [Fal.ai's](https://fal.ai) powerful image editing 
 | **Nano Banana Pro** | `nano_banana_pro` | Enhanced quality version of Nano Banana. |
 | **Nano Banana 2** | `nano_banana_2` | New generation model with web search and thinking options. |
 | **GPT Image 2 Edit** | `gpt_image_2_edit` | OpenAI image editing with quality and mask controls. |
+| **GPT Image 2.5 Flare Edit** | `gpt_image_2_5_flare_edit` | Precise GPT Image 2.5 editing with high-resolution, background, quality, format, compression, and mask controls. |
+| **GPT Image 2.5 Sunburst Edit** | `gpt_image_2_5_sunburst_edit` | Precision-focused GPT Image 2.5 editing with the same extended controls. |
 | **Grok Imagine Edit** | `grok_imagine_edit` | xAI image edit model, up to 3 input images. |
 | **Seedream 4.5** | `seedream_4.5` | ByteDance's model. Optimized for high-res editing. |
 | **Seedream 5 Pro Edit** | `seedream_5` | ByteDance Seedream 5.0 Pro region-precise editing. |
@@ -58,55 +60,67 @@ You must have a **Fal.ai API Key** to use this node.
 * **model**: Select the specific AI model to use.
 * **fal_key**: Optional UI fallback for your API key when `FAL_KEY` is not set.
 * **image1 - image10**: Connect the images you want to edit.
-* **mask**: Optional GPT Image 2 edit mask. Other models ignore it.
+* **mask**: Optional GPT Image 2 or GPT Image 2.5 edit mask. Other models ignore it.
 
 ### Settings
 * **width / height**: Output resolution.
     * *Note:* `nano_banana` models ignore this and use `aspect_ratio`.
     * *Note:* `seedream_4.5` requires high resolutions (see constraints below).
-* **num_images**: How many variations to generate (Max 6).
+* **num_images**: How many variations to generate. GPT Image 2.5 supports up to 10; existing model-specific caps remain enforced.
 * **num_inference_steps**: Number of inference steps for supported models.
 * **seed**: Seed for reproducibility.
 * **aspect_ratio**: Set target aspect ratio (e.g., 16:9, 1:1).
+* **quality**: GPT quality. GPT Image 2 supports `auto` through `high`; GPT Image 2.5 also supports `xhigh` and `max`.
 * **enable_web_search**: Enables web search context for supported models.
 * **thinking_level**: `off`, `minimal`, or `high` for supported models.
 * **concurrent_runs**: Number of independent fal.ai queue jobs to submit in parallel from this node. This is separate from workflow-level concurrency, which automatically overlaps independent NanoSeed nodes. Each run requests its own `num_images`; outputs are returned in run order. Models with an explicit seed increment it for each additional run.
 * **queue_timeout**: Maximum wait per queue job in seconds. Timed-out jobs receive a best-effort cancellation request.
+* **gpt_background**: `auto`, `transparent`, or `opaque` for GPT Image models.
+* **gpt_image_size**: GPT output-size preset, including 1080p, 1440p, and 3840x2160. Non-zero `width` and `height` override this preset.
+* **gpt_output_format**: `png`, `jpeg`, or `webp` for GPT Image models.
+* **gpt_output_compression**: Optional GPT Image 2.5 JPEG/WebP compression from 0-100. Leave at `-1` to use the API default.
 
 ### ⚠️ Model Specific Constraints
 
 Different models have different requirements implemented in the node:
 
-1.  **Flux 2 Edit (`flux_2_edit`)**:
+1.  **GPT Image 2.5 Flare / Sunburst**:
+    * Supports all 10 NanoSeed reference-image sockets and up to **10 output images**.
+    * Supports `auto`, `low`, `medium`, `high`, `xhigh`, and `max` quality. Higher levels increase cost and latency.
+    * Supports automatic, transparent, or opaque backgrounds and PNG, JPEG, or WebP output.
+    * Includes 1080p, 1440p, and **3840x2160** presets. Custom non-zero `width` and `height` take priority.
+    * Supports the shared GPT `mask` socket.
+
+2.  **Flux 2 Edit (`flux_2_edit`)**:
     * **Single Image Only:** Do not connect `image2` through `image5`.
     * **Resolution:** Width and Height must be between **512px and 2048px**.
 
-2.  **Flux 2 Klein 9B Edit (`flux_2_klein_9b_edit`)**:
+3.  **Flux 2 Klein 9B Edit (`flux_2_klein_9b_edit`)**:
     * Supports up to **4 input images**.
     * `num_inference_steps` is limited to **4-8**.
 
-3.  **Seedream 4.5 (`seedream_4.5`)**:
+4.  **Seedream 4.5 (`seedream_4.5`)**:
     * **High Res Only:** Width and Height must be between **1920px and 4096px**.
     * **Pixel Count:** Total pixels (W x H) must be between ~3.6MP and 16.7MP.
     * **Batch Limit:** The sum of input images and output `num_images` cannot exceed 15.
 
-4.  **Seedream 5 Pro Edit (`seedream_5`)**:
+5.  **Seedream 5 Pro Edit (`seedream_5`)**:
     * Supports up to **10 input images**.
     * If `aspect_ratio` is not `auto`, the selected aspect ratio is prioritized and converted to Seedream's `image_size`.
     * If `aspect_ratio` is `auto`, the selected `resolution` is mapped to Seedream's automatic size presets.
     * Pro supports `auto_1K` and `auto_2K`; `4K` falls back to Pro's highest automatic preset.
 
-5.  **Seedream 5 Lite Edit (`seedream_5_lite`)**:
+6.  **Seedream 5 Lite Edit (`seedream_5_lite`)**:
     * Supports up to **10 input images**.
     * Uses the same aspect-ratio-first behavior as Seedream 5 Pro.
     * Supports Lite automatic presets up to `auto_4K`.
 
-6.  **Nano Banana / Pro / 2**:
+7.  **Nano Banana / Pro / 2**:
     * These models rely on `aspect_ratio` and `resolution` settings rather than custom width/height integers.
     * `nano_banana_2` supports `0.5K`, `1K`, `2K`, and `4K` resolution presets.
     * `nano_banana_2` also supports extended aspect ratios: `4:1`, `1:4`, `8:1`, and `1:8`.
 
-7.  **Grok Imagine Edit (`grok_imagine_edit`)**:
+8.  **Grok Imagine Edit (`grok_imagine_edit`)**:
     * Supports up to **3 input images**.
     * Uses up to **4 output images**.
 
