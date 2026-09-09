@@ -203,6 +203,12 @@ def _prepare_image_data_uris(images, resize_to=None):
     return data_uris
 
 
+def _error_image_tensor():
+    error_tensor = torch.zeros((1, 64, 64, 3), dtype=torch.float32)
+    error_tensor[:, :, :, 0] = 0.75
+    return error_tensor
+
+
 def _gpt_source_dimensions(image_tensor, width, height, image_size):
     if width > 0 and height > 0:
         return width, height
@@ -511,7 +517,14 @@ async def _submit_fal_queue_request(run_url, payload, headers, queue_timeout, ru
         raise
 
 
-async def _run_fal_queue_requests(run_url, payload, headers, concurrent_runs, queue_timeout):
+async def _run_fal_queue_requests(
+    run_url,
+    payload,
+    headers,
+    concurrent_runs,
+    queue_timeout,
+    allow_partial_results=False,
+):
     if not 1 <= concurrent_runs <= FAL_MAX_CONCURRENT_RUNS:
         raise ValueError(
             f"concurrent_runs must be between 1 and {FAL_MAX_CONCURRENT_RUNS}."
@@ -550,11 +563,16 @@ async def _run_fal_queue_requests(run_url, payload, headers, concurrent_runs, qu
             f"run {run_index + 1}: {error}"
             for run_index, error in sorted(failures)
         )
-        raise ValueError(
-            f"{len(failures)} of {concurrent_runs} fal.ai async runs failed: {details}"
+        if not allow_partial_results or len(failures) == concurrent_runs:
+            raise ValueError(
+                f"{len(failures)} of {concurrent_runs} fal.ai async runs failed: {details}"
+            )
+        print(
+            f"NanoSeed Warning: {len(failures)} of {concurrent_runs} fal.ai async "
+            f"runs failed; keeping successful outputs. {details}"
         )
 
-    return ordered_results
+    return [result for result in ordered_results if not isinstance(result, Exception)]
 
 # Main node class
 class NanoSeedEdit:
@@ -594,6 +612,7 @@ class NanoSeedEdit:
                 "gpt_image_size": (GPT_IMAGE_SIZE_OPTIONS, {"default": "auto"}),
                 "gpt_output_format": (["png", "jpeg", "webp"], {"default": "png"}),
                 "gpt_output_compression": ("INT", {"default": -1, "min": -1, "max": 100, "step": 1}),
+                "on_failure": (["continue", "raise"], {"default": "continue"}),
             }
         }
 
@@ -608,7 +627,8 @@ class NanoSeedEdit:
                    width=0, height=0, num_images=1, num_inference_steps=28, seed=0, aspect_ratio="auto", resolution="1K",
                    quality="high", enable_web_search=False, thinking_level="off", acceleration="none",
                    concurrent_runs=1, queue_timeout=900, gpt_background="auto", gpt_image_size="auto",
-                   gpt_output_format="png", gpt_output_compression=-1):  # Hardcoded to none, kept for compatibility
+                   gpt_output_format="png", gpt_output_compression=-1,
+                   on_failure="continue"):  # Hardcoded acceleration kept for compatibility
         env_fal_key = (os.environ.get("FAL_KEY") or "").strip()
         ui_fal_key = (fal_key or "").strip()
         if ui_fal_key == "your_fal_key_here":
@@ -838,59 +858,76 @@ class NanoSeedEdit:
             "Authorization": f"Key {fal_key}",
             "Content-Type": "application/json",
         }
-        api_results = await _run_fal_queue_requests(
-            url,
-            payload,
-            headers,
-            concurrent_runs,
-            queue_timeout,
-        )
+        try:
+            api_results = await _run_fal_queue_requests(
+                url,
+                payload,
+                headers,
+                concurrent_runs,
+                queue_timeout,
+                allow_partial_results=on_failure == "continue",
+            )
 
-        all_edited_tensors = []
-
-        for run_index, api_result in enumerate(api_results):
-            output_images = api_result.get("images") or []
-            if not output_images and api_result.get("image"):
-                output_images = [api_result["image"]]
-            if not output_images:
-                raise ValueError(
-                    f"No images returned from fal.ai async run {run_index + 1}."
-                )
-
-            for img_info in output_images[:num_images]:
-                img_data = img_info.get("data_uri") or img_info.get("url")
-                if not img_data:
+            all_edited_tensors = []
+            for run_index, api_result in enumerate(api_results):
+                output_images = api_result.get("images") or []
+                if not output_images and api_result.get("image"):
+                    output_images = [api_result["image"]]
+                if not output_images:
+                    if on_failure == "raise":
+                        raise ValueError(
+                            f"No images returned from fal.ai async run {run_index + 1}."
+                        )
+                    print(
+                        f"NanoSeed Warning: fal.ai async run {run_index + 1} returned "
+                        "no images; keeping other successful outputs."
+                    )
                     continue
 
-                if img_data.startswith("data:"):
-                    _, encoded = img_data.split(",", 1)
-                    pil_edited = Image.open(BytesIO(base64.b64decode(encoded)))
-                else:
+                for image_index, img_info in enumerate(output_images[:num_images]):
                     try:
-                        img_resp = await asyncio.to_thread(
-                            requests.get,
-                            img_data,
-                            timeout=FAL_HTTP_TIMEOUT_SECONDS,
-                        )
-                    except requests.RequestException as error:
-                        raise ValueError(
-                            f"Failed to download generated image: {error}"
-                        ) from error
-                    if img_resp.status_code != 200:
-                        raise ValueError(
-                            f"Failed to download generated image (HTTP {img_resp.status_code})."
-                        )
-                    pil_edited = Image.open(BytesIO(img_resp.content))
+                        img_data = img_info.get("data_uri") or img_info.get("url")
+                        if not img_data:
+                            raise ValueError("Generated image has no data URI or URL.")
 
-                tensor_edited = pil2tensor(pil_edited)
-                if tensor_edited is not None:
-                    all_edited_tensors.append(tensor_edited)
+                        if img_data.startswith("data:"):
+                            _, encoded = img_data.split(",", 1)
+                            pil_edited = Image.open(BytesIO(base64.b64decode(encoded)))
+                        else:
+                            img_resp = await asyncio.to_thread(
+                                requests.get,
+                                img_data,
+                                timeout=FAL_HTTP_TIMEOUT_SECONDS,
+                            )
+                            if img_resp.status_code != 200:
+                                raise ValueError(
+                                    "Failed to download generated image "
+                                    f"(HTTP {img_resp.status_code})."
+                                )
+                            pil_edited = Image.open(BytesIO(img_resp.content))
 
-        # Stack output
-        if all_edited_tensors:
+                        tensor_edited = pil2tensor(pil_edited)
+                        if tensor_edited is None:
+                            raise ValueError("Generated image could not be decoded.")
+                        all_edited_tensors.append(tensor_edited)
+                    except Exception as error:
+                        if on_failure == "raise":
+                            raise
+                        print(
+                            f"NanoSeed Warning: skipped output {image_index + 1} from "
+                            f"async run {run_index + 1}: {_safe_error_detail(error)}"
+                        )
+
+            if not all_edited_tensors:
+                raise ValueError("No usable images were returned from fal.ai.")
             batched_output = torch.cat(all_edited_tensors, dim=0)
-        else:
-            # Fallback (should be covered by error check above)
-            batched_output = torch.zeros((1, 512, 512, 3))
+        except Exception as error:
+            if on_failure == "raise":
+                raise
+            print(
+                "NanoSeed Warning: this node failed but the workflow will continue. "
+                f"Returning a red error image. {_safe_error_detail(error)}"
+            )
+            batched_output = _error_image_tensor()
 
         return (batched_output,)

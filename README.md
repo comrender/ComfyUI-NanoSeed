@@ -80,6 +80,7 @@ You must have a **Fal.ai API Key** to use this node.
 * **gpt_image_size**: Optional GPT aspect-ratio override. `auto` follows the first input image; presets or non-zero `width` and `height` override the aspect ratio, while `resolution` still caps the longest edge.
 * **gpt_output_format**: `png`, `jpeg`, or `webp` for GPT Image models.
 * **gpt_output_compression**: Optional GPT Image 2.5 JPEG/WebP compression from 0-100. Leave at `-1` to use the API default.
+* **on_failure**: `continue` returns a red error image so other independent NanoSeed nodes can finish; `raise` keeps strict ComfyUI error behavior.
 
 ### ⚠️ Model Specific Constraints
 
@@ -133,6 +134,7 @@ Different models have different requirements implemented in the node:
 * **Queue failures**: The node reports the failed run number and fal request ID. Check account balance, model access, input validation, and safety filters.
 * **Queue timeout**: Increase `queue_timeout` when fal.ai is busy or when using slower high-resolution models.
 * **Many parallel nodes**: NanoSeed limits simultaneous payload uploads to four and retries transient upload failures once. Queue generations remain asynchronous and can continue in parallel after submission.
+* **Isolated failures**: With `on_failure=continue`, a failed NanoSeed node returns a red placeholder instead of aborting the workflow. Successful runs from the same node are retained.
 * **Nodes still run in order**: Restart ComfyUI after updating the node. NanoSeed nodes connected by data dependencies must remain sequential; independent branches run concurrently on ComfyUI versions with async-node scheduling.
 * **Resolution Errors**: If using Seedream, ensure your resolution is set high enough (min 1920x1920). If using Flux, ensure it is within 512-2048.
 
