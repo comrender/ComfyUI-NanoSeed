@@ -132,6 +132,7 @@ Different models have different requirements implemented in the node:
 
 * **Queue failures**: The node reports the failed run number and fal request ID. Check account balance, model access, input validation, and safety filters.
 * **Queue timeout**: Increase `queue_timeout` when fal.ai is busy or when using slower high-resolution models.
+* **Many parallel nodes**: NanoSeed limits simultaneous payload uploads to four and retries transient upload failures once. Queue generations remain asynchronous and can continue in parallel after submission.
 * **Nodes still run in order**: Restart ComfyUI after updating the node. NanoSeed nodes connected by data dependencies must remain sequential; independent branches run concurrently on ComfyUI versions with async-node scheduling.
 * **Resolution Errors**: If using Seedream, ensure your resolution is set high enough (min 1920x1920). If using Flux, ensure it is within 512-2048.
 
