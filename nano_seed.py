@@ -31,6 +31,9 @@ GPT_RESOLUTION_MAX_EDGE = {
     "4K": 3840,
 }
 
+GPT_MAX_OUTPUT_PIXELS = 8_294_400
+GPT_MAX_ASPECT_RATIO = 3.0
+
 GPT_IMAGE_SIZE_OPTIONS = [
     "auto",
     "square_hd",
@@ -222,22 +225,50 @@ def _resolve_gpt_image_size(image_tensor, resolution, width, height, image_size)
     if source_width <= 0 or source_height <= 0:
         raise ValueError("GPT image dimensions must be greater than zero.")
 
-    if source_width >= source_height:
-        aspect_ratio = min(source_width / source_height, 3.0)
-        output_width = max_edge
-        output_height = _round_to_multiple(output_width / aspect_ratio, 16)
-        output_height = max(
-            output_height,
-            math.ceil((output_width / 3.0) / 16) * 16,
-        )
+    is_landscape = source_width >= source_height
+    long_edge = max(source_width, source_height)
+    short_edge = min(source_width, source_height)
+    aspect_ratio = min(long_edge / short_edge, GPT_MAX_ASPECT_RATIO)
+    ideal_long_edge = min(
+        max_edge,
+        math.sqrt(GPT_MAX_OUTPUT_PIXELS * aspect_ratio),
+    )
+    ideal_short_edge = ideal_long_edge / aspect_ratio
+
+    long_edge_candidates = {
+        max(16, math.floor(ideal_long_edge / 16) * 16),
+        max(16, math.ceil(ideal_long_edge / 16) * 16),
+    }
+    short_edge_candidates = {
+        max(16, math.floor(ideal_short_edge / 16) * 16),
+        max(16, math.ceil(ideal_short_edge / 16) * 16),
+    }
+    valid_sizes = [
+        (candidate_long_edge, candidate_short_edge)
+        for candidate_long_edge in long_edge_candidates
+        for candidate_short_edge in short_edge_candidates
+        if candidate_long_edge <= max_edge
+        and candidate_short_edge <= max_edge
+        and candidate_long_edge * candidate_short_edge <= GPT_MAX_OUTPUT_PIXELS
+        and candidate_long_edge / candidate_short_edge <= GPT_MAX_ASPECT_RATIO
+    ]
+    if not valid_sizes:
+        raise ValueError("Unable to calculate a valid GPT image size.")
+
+    output_long_edge, output_short_edge = max(
+        valid_sizes,
+        key=lambda size: (
+            size[0] * size[1],
+            -abs((size[0] / size[1]) - aspect_ratio),
+        ),
+    )
+
+    if is_landscape:
+        output_width = output_long_edge
+        output_height = output_short_edge
     else:
-        aspect_ratio = min(source_height / source_width, 3.0)
-        output_height = max_edge
-        output_width = _round_to_multiple(output_height / aspect_ratio, 16)
-        output_width = max(
-            output_width,
-            math.ceil((output_height / 3.0) / 16) * 16,
-        )
+        output_width = output_short_edge
+        output_height = output_long_edge
 
     return {"width": output_width, "height": output_height}
 

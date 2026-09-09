@@ -70,7 +70,7 @@ You must have a **Fal.ai API Key** to use this node.
 * **num_inference_steps**: Number of inference steps for supported models.
 * **seed**: Seed for reproducibility.
 * **aspect_ratio**: Set target aspect ratio (e.g., 16:9, 1:1).
-* **resolution**: Sets the maximum output edge for GPT Image models while preserving the first input image's aspect ratio: `0.5K` = 512px, `1K` = 1024px, `2K` = 2048px, and `4K` = 3840px.
+* **resolution**: Sets the GPT output tier while preserving the first input image's aspect ratio. `0.5K`, `1K`, and `2K` use 512px, 1024px, and 2048px maximum edges. `4K` uses the largest valid dimensions under fal's 3840px-edge and 8,294,400-pixel limits.
 * **quality**: GPT quality. GPT Image 2 supports `auto` through `high`; GPT Image 2.5 also supports `xhigh` and `max`.
 * **enable_web_search**: Enables web search context for supported models.
 * **thinking_level**: `off`, `minimal`, or `high` for supported models.
@@ -89,7 +89,8 @@ Different models have different requirements implemented in the node:
     * Supports all 10 NanoSeed reference-image sockets and up to **10 output images**.
     * Supports `auto`, `low`, `medium`, `high`, `xhigh`, and `max` quality. Higher levels increase cost and latency.
     * Supports automatic, transparent, or opaque backgrounds and PNG, JPEG, or WebP output.
-    * `resolution` automatically calculates dimensions from the first input image: 1K, 2K, or 4K sets a 1024px, 2048px, or 3840px maximum edge.
+    * `resolution` automatically calculates the largest valid dimensions from the first input image.
+    * At `4K`, 16:9 becomes **3840x2160**, portrait 9:16 becomes **2160x3840**, square becomes **2880x2880**, and a **3678x4598** input becomes **2576x3216**.
     * Calculated dimensions are multiples of 16, and input aspect ratios beyond the API limit are clamped to 3:1.
     * `gpt_image_size` or non-zero `width` and `height` can override the aspect ratio, but not the selected resolution cap.
     * Supports the shared GPT `mask` socket.
