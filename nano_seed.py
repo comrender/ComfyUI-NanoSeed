@@ -9,7 +9,7 @@ import requests
 import base64
 import numpy as np
 from io import BytesIO
-from PIL import Image
+from PIL import Image, ImageOps
 
 FAL_RUN_URL_PREFIX = "https://fal.run/"
 FAL_QUEUE_URL_PREFIX = "https://queue.fal.run/"
@@ -25,12 +25,33 @@ FAL_RETRYABLE_STATUS_CODES = {408, 425, 429, 500, 502, 503, 504}
 _fal_submission_semaphore = None
 _fal_submission_semaphore_loop = None
 
-GPT_IMAGE_25_EDIT_URLS = {
-    "gpt_image_2_5_flare_edit": "https://fal.run/openai/gpt-image-2.5/flare/edit",
-    "gpt_image_2_5_sunburst_edit": "https://fal.run/openai/gpt-image-2.5/sunburst/edit",
+GPT_IMAGE_26_EDIT_URLS = {
+    "gpt_image_2_6_flare_edit": FAL_RUN_URL_PREFIX + "openai/gpt-image-2.6/flare/edit",
+    "gpt_image_2_6_sunburst_edit": FAL_RUN_URL_PREFIX + "openai/gpt-image-2.6/sunburst/edit",
 }
 
-GPT_IMAGE_EDIT_MODELS = {"gpt_image_2_edit", *GPT_IMAGE_25_EDIT_URLS}
+GPT_IMAGE_EDIT_MODELS = {"gpt_image_2_edit", *GPT_IMAGE_26_EDIT_URLS}
+
+NANO_BANANA_EDIT_ENDPOINTS = {
+    "nano_banana_2_1": "google/nano-banana-2.1/edit",
+    "nano_banana_3": "google/nano-banana-3/edit",
+}
+
+NEW_IMAGE_EDIT_ENDPOINTS = {
+    **NANO_BANANA_EDIT_ENDPOINTS,
+    "muse_image_edit": "meta/muse-image/edit",
+    "seedream_5_5": "bytedance/seedream/v5.5/edit",
+    "flux_2_max_edit": "fal-ai/flux-2-max/edit",
+    "flux_3_edit": "blackforestlabs/flux-3/edit-image",
+    "flux_3_klein_edit": "blackforestlabs/flux-3/klein/edit-image",
+    "qwen_image_3_edit": "alibaba/qwen-image-3/edit",
+}
+
+FLUX_3_RESOLUTION = {"0.5K": "768sq", "1K": "1k", "2K": "2k", "4K": "4k"}
+FLUX_3_ASPECT_RATIOS = {
+    "auto", "21:9", "2:1", "16:9", "3:2", "7:5", "4:3", "5:4", "1:1",
+    "4:5", "3:4", "5:7", "2:3", "9:16", "1:2",
+}
 
 GPT_RESOLUTION_MAX_EDGE = {
     "0.5K": 512,
@@ -86,6 +107,12 @@ SEEDREAM_5_AUTO_IMAGE_SIZE_BY_RESOLUTION = {
         "2K": "auto_2K",
         "4K": "auto_4K",
     },
+    "seedream_5_5": {
+        "0.5K": "auto_1K",
+        "1K": "auto_1K",
+        "2K": "auto_2K",
+        "4K": "auto_2K",
+    },
 }
 
 SEEDREAM_5_RESOLUTION_PIXELS = {
@@ -106,6 +133,12 @@ SEEDREAM_5_RESOLUTION_PIXELS = {
         "1K": 2560 * 1440,
         "2K": 2048 * 2048,
         "4K": 4096 * 4096,
+    },
+    "seedream_5_5": {
+        "0.5K": 1024 * 1024,
+        "1K": 1024 * 1024,
+        "2K": 2048 * 2048,
+        "4K": 2048 * 2048,
     },
 }
 
@@ -191,7 +224,7 @@ def pil2data_uri(pil_image):
     return f"data:image/png;base64,{img_str}"
 
 
-def _prepare_image_data_uris(images, resize_to=None):
+def _prepare_image_data_uris(images, resize_to=None, max_edge=None):
     data_uris = []
     for image_tensor in images:
         pil_image = tensor2pil(image_tensor)
@@ -199,8 +232,18 @@ def _prepare_image_data_uris(images, resize_to=None):
             continue
         if resize_to is not None:
             pil_image = pil_image.resize(resize_to, Image.LANCZOS)
+        if max_edge is not None:
+            pil_image.thumbnail((max_edge, max_edge), Image.Resampling.LANCZOS)
         data_uris.append(pil2data_uri(pil_image))
     return data_uris
+
+
+def _binary_edit_mask_data_uri(mask, base_image):
+    mask_image = tensor2pil(mask)
+    if mask_image is None or mask_image.size != (base_image.shape[2], base_image.shape[1]):
+        raise ValueError("Nano Banana 3: the mask must match the first reference image dimensions.")
+    mask_image = mask_image.convert("L").point(lambda value: 255 if value > 127 else 0)
+    return pil2data_uri(mask_image)
 
 
 def _error_image_tensor():
@@ -524,6 +567,7 @@ async def _run_fal_queue_requests(
     concurrent_runs,
     queue_timeout,
     allow_partial_results=False,
+    seed_modulus=2**32,
 ):
     if not 1 <= concurrent_runs <= FAL_MAX_CONCURRENT_RUNS:
         raise ValueError(
@@ -538,7 +582,7 @@ async def _run_fal_queue_requests(
         run_headers = dict(headers)
         run_headers["X-Fal-Request-Timeout"] = str(queue_timeout)
         if run_index and isinstance(run_payload.get("seed"), int):
-            run_payload["seed"] = (run_payload["seed"] + run_index) % (2**32)
+            run_payload["seed"] = (run_payload["seed"] + run_index) % seed_modulus
         return await _submit_fal_queue_request(
             run_url,
             run_payload,
@@ -581,7 +625,13 @@ class NanoSeedEdit:
         return {
             "required": {
                 "prompt": ("STRING", {"default": "Edit the image according to this prompt.", "multiline": True}),
-                "model": (["nano_banana", "nano_banana_pro", "nano_banana_2", "gpt_image_2_edit", "gpt_image_2_5_flare_edit", "gpt_image_2_5_sunburst_edit", "grok_imagine_edit", "seedream_4.5", "seedream_5", "seedream_5_lite", "qwen_edit_plus", "flux_2_edit", "flux_2_pro", "flux_2_flex", "flux_2_klein_9b_edit"],),
+                "model": ([
+                    "nano_banana", "nano_banana_pro", "nano_banana_2",
+                    "gpt_image_2_edit", "grok_imagine_edit",
+                    "seedream_4.5", "seedream_5", "seedream_5_lite", "qwen_edit_plus",
+                    "flux_2_edit", "flux_2_pro", "flux_2_flex", "flux_2_klein_9b_edit",
+                    *NEW_IMAGE_EDIT_ENDPOINTS, *GPT_IMAGE_26_EDIT_URLS,
+                ],),
                 "fal_key": ("STRING", {"default": "", "multiline": False}),
             },
             "optional": {
@@ -602,7 +652,7 @@ class NanoSeedEdit:
                 "num_inference_steps": ("INT", {"default": 28, "min": 1, "max": 100}),
                 "seed": ("INT", {"default": 0, "min": 0, "max": 2**32 - 1}),
                 "aspect_ratio": (["auto", "21:9", "16:9", "3:2", "4:3", "5:4", "1:1", "4:5", "3:4", "2:3", "9:16", "4:1", "1:4", "8:1", "1:8"], {"default": "auto"}),
-                "resolution": (["0.5K", "1K", "2K", "4K"], {"default": "1K"}),
+                "resolution": (["0.5K", "1K", "2K", "4K", "8K"], {"default": "1K"}),
                 "quality": (["auto", "low", "medium", "high", "xhigh", "max"], {"default": "high"}),
                 "enable_web_search": ("BOOLEAN", {"default": False}),
                 "thinking_level": (["off", "minimal", "high"], {"default": "off"}),
@@ -650,6 +700,10 @@ class NanoSeedEdit:
         images = [img for img in image_inputs if img is not None]
         if not images:
             raise ValueError("At least one image input must be connected.")
+        if resolution == "8K" and model != "nano_banana_3":
+            raise ValueError("8K resolution is only supported by Nano Banana 3.")
+        if model == "qwen_image_3_edit" and len(images) > 3:
+            raise ValueError("Qwen Image 3 supports up to three reference images.")
 
         resolved_gpt_image_size = None
         if model in GPT_IMAGE_EDIT_MODELS:
@@ -662,8 +716,9 @@ class NanoSeedEdit:
             )
 
         custom_size = (width > 0 and height > 0)
+        new_model = model in NEW_IMAGE_EDIT_ENDPOINTS or model in GPT_IMAGE_26_EDIT_URLS
         resize_to = None
-        if custom_size and model not in ["nano_banana", "nano_banana_pro", "nano_banana_2"]:
+        if custom_size and not new_model and model not in ["nano_banana", "nano_banana_pro", "nano_banana_2"]:
             if resolved_gpt_image_size is not None:
                 resize_to = (
                     resolved_gpt_image_size["width"],
@@ -675,6 +730,7 @@ class NanoSeedEdit:
             _prepare_image_data_uris,
             images,
             resize_to,
+            max_edge=2048 if model == "qwen_image_3_edit" else None,
         )
         
         # Enforce limits (Updated: Removed Flux 2 single image limit)
@@ -738,8 +794,8 @@ class NanoSeedEdit:
                 mask_data_uri = await asyncio.to_thread(tensor2data_uri, mask)
                 if mask_data_uri is not None:
                     payload["mask_url"] = mask_data_uri
-        elif model in GPT_IMAGE_25_EDIT_URLS:
-            url = GPT_IMAGE_25_EDIT_URLS[model]
+        elif model in GPT_IMAGE_26_EDIT_URLS:
+            url = GPT_IMAGE_26_EDIT_URLS[model]
             payload = {
                 "prompt": prompt,
                 "image_urls": img_data_uris,
@@ -756,6 +812,65 @@ class NanoSeedEdit:
                 mask_data_uri = await asyncio.to_thread(tensor2data_uri, mask)
                 if mask_data_uri is not None:
                     payload["mask_url"] = mask_data_uri
+        elif model in NEW_IMAGE_EDIT_ENDPOINTS:
+            url = FAL_RUN_URL_PREFIX + NEW_IMAGE_EDIT_ENDPOINTS[model]
+            output_size = {"width": width, "height": height} if custom_size else None
+            payload = {
+                "prompt": prompt,
+                "image_urls": img_data_uris,
+                "output_format": "png",
+                "sync_mode": False,
+            }
+            if model in NANO_BANANA_EDIT_ENDPOINTS:
+                payload.update(
+                    num_images=min(num_images, 4),
+                    seed=seed,
+                    aspect_ratio=aspect_ratio,
+                    resolution="1K" if resolution == "0.5K" else resolution,
+                    enable_web_search=enable_web_search,
+                    limit_generations=True,
+                )
+                if thinking_level != "off":
+                    payload["thinking_level"] = thinking_level
+                if model == "nano_banana_3" and mask is not None:
+                    payload["mask_url"] = await asyncio.to_thread(
+                        _binary_edit_mask_data_uri, mask, images[0]
+                    )
+            elif model == "muse_image_edit":
+                payload["num_images"] = num_images
+                if aspect_ratio != "auto":
+                    payload["aspect_ratio"] = aspect_ratio
+            elif model == "seedream_5_5":
+                if output_size and not (
+                    921_600 <= width * height <= 8_294_400 and 1 / 16 <= width / height <= 16
+                ):
+                    raise ValueError(
+                        "Seedream 5.5: custom size requires 921,600–8,294,400 pixels "
+                        "and a ratio between 1:16 and 16:1."
+                    )
+                payload["image_size"] = output_size or seedream_5_image_size(aspect_ratio, resolution, model)
+                payload["num_images"] = min(num_images, 6)
+            elif model == "flux_3_edit":
+                if aspect_ratio not in FLUX_3_ASPECT_RATIOS:
+                    raise ValueError(f"FLUX.3 does not support the {aspect_ratio} aspect ratio.")
+                payload["aspect_ratio"] = aspect_ratio
+                payload["resolution"] = FLUX_3_RESOLUTION[resolution]
+            elif model == "flux_3_klein_edit":
+                if output_size and not (256 <= width <= 4096 and 256 <= height <= 4096):
+                    raise ValueError("FLUX.3 Klein: custom width and height must be 256–4096 pixels.")
+                payload.update(num_images=min(num_images, 4), seed=seed)
+                if output_size:
+                    payload["image_size"] = output_size
+            elif model == "flux_2_max_edit":
+                payload["seed"] = seed
+                if output_size:
+                    payload["image_size"] = output_size
+            elif model == "qwen_image_3_edit":
+                if output_size and not 512**2 <= width * height <= 2048**2:
+                    raise ValueError("Qwen Image 3: custom size requires 262,144–4,194,304 pixels.")
+                payload.update(num_images=min(num_images, 6), seed=seed % 2**31)
+                if output_size:
+                    payload["image_size"] = output_size
         elif model == "grok_imagine_edit":
             url = "https://fal.run/xai/grok-imagine-image/edit"
             payload = {
@@ -854,6 +969,9 @@ class NanoSeedEdit:
                 
                 payload["image_size"] = {"width": width, "height": height}
 
+        else:
+            raise ValueError(f"Unsupported NanoSeed edit model: {model!r}")
+
         headers = {
             "Authorization": f"Key {fal_key}",
             "Content-Type": "application/json",
@@ -866,9 +984,11 @@ class NanoSeedEdit:
                 concurrent_runs,
                 queue_timeout,
                 allow_partial_results=on_failure == "continue",
+                seed_modulus=2**31 if model == "qwen_image_3_edit" else 2**32,
             )
 
             all_edited_tensors = []
+            batch_size = None
             for run_index, api_result in enumerate(api_results):
                 output_images = api_result.get("images") or []
                 if not output_images and api_result.get("image"):
@@ -906,6 +1026,15 @@ class NanoSeedEdit:
                                 )
                             pil_edited = Image.open(BytesIO(img_resp.content))
 
+                        if new_model:
+                            if batch_size is None:
+                                batch_size = pil_edited.size
+                            has_alpha = "A" in pil_edited.getbands() or "transparency" in pil_edited.info
+                            pil_edited = pil_edited.convert("RGBA" if has_alpha else "RGB")
+                            if pil_edited.size != batch_size:
+                                pil_edited = ImageOps.pad(
+                                    pil_edited, batch_size, method=Image.Resampling.LANCZOS
+                                )
                         tensor_edited = pil2tensor(pil_edited)
                         if tensor_edited is None:
                             raise ValueError("Generated image could not be decoded.")
@@ -920,6 +1049,12 @@ class NanoSeedEdit:
 
             if not all_edited_tensors:
                 raise ValueError("No usable images were returned from fal.ai.")
+            if new_model and any(tensor.shape[-1] == 4 for tensor in all_edited_tensors):
+                all_edited_tensors = [
+                    torch.nn.functional.pad(tensor, (0, 1), value=1.0)
+                    if tensor.shape[-1] == 3 else tensor
+                    for tensor in all_edited_tensors
+                ]
             batched_output = torch.cat(all_edited_tensors, dim=0)
         except Exception as error:
             if on_failure == "raise":
