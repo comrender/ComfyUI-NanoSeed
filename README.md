@@ -4,6 +4,9 @@
 
 A Custom Node that integrates [Fal.ai's](https://fal.ai) powerful image editing APIs. This node allows you to edit images using the latest Image Editing Models available via Fal.ai API.
 <img width="925" height="464" alt="image" src="https://github.com/user-attachments/assets/e8cce9fc-dacb-4027-a1cf-4e29ace68329" />
+
+Built by [Alexander Tujicov](https://alexandertujicov.com/), an AI creative technologist working on fashion image production. The illustrated [NanoSeed case study](https://alexandertujicov.com/case-studies/nanoseed/) shows a non-technical comparison of editors given the same source garment, references and brief. A fashion reviewer can compare how each result handles the requested product and art direction before choosing a model for a workflow.
+
 ## ✨ Features
 
 * **Multi-Model Support:** Access multiple editing models from a single node.
